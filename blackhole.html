@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Black Hole · ASCII Live Wallpaper</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🕳️</text></svg>">
+<style>
+  :root { color-scheme: dark; --amber: #ffb36b; --ink: #ffe3c4; --dim: #b58a64; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body.idle { cursor: none; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #panel {
+    position: fixed; left: 14px; bottom: 14px; z-index: 2;
+    max-width: calc(100vw - 28px);
+    display: grid; gap: 8px;
+    font: 12px/1.4 Menlo, "SF Mono", Monaco, Consolas, monospace;
+    color: var(--ink);
+    background: rgba(14, 7, 2, .74);
+    border: 1px solid rgba(255, 160, 80, .25);
+    border-radius: 8px; padding: 10px 12px;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    transition: opacity .4s, transform .4s;
+  }
+  body.idle #panel:not(:hover):not(:focus-within), #panel.hidden {
+    opacity: 0; transform: translateY(6px); pointer-events: none;
+  }
+  #panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  #panel .head b { color: var(--amber); font-weight: 600; letter-spacing: .03em; }
+  #stats { color: var(--dim); }
+  #panel label { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
+  #panel output { color: var(--ink); min-width: 3.5ch; }
+  #panel input[type=range] { width: 110px; accent-color: var(--amber); }
+  #panel select, #panel button {
+    font: inherit; color: var(--ink);
+    background: rgba(255, 160, 80, .08);
+    border: 1px solid rgba(255, 160, 80, .28);
+    border-radius: 5px; padding: 2px 8px; cursor: pointer;
+  }
+  #panel select option { background: #1a0d04; }
+  #panel button:hover, #panel select:hover { background: rgba(255, 160, 80, .18); border-color: rgba(255, 160, 80, .55); }
+  #panel :focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+  #panel .keys { color: var(--dim); font-size: 11px; }
+  #panel kbd { font: inherit; color: var(--amber); }
+  #progress { height: 2px; background: rgba(255, 160, 80, .15); border-radius: 1px; overflow: hidden; }
+  #progress i { display: block; height: 100%; width: 0; background: var(--amber); }
+
+  #toast {
+    position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
+    font: 12px Menlo, monospace; color: var(--ink);
+    background: rgba(14, 7, 2, .85); border: 1px solid rgba(255, 160, 80, .35);
+    border-radius: 6px; padding: 6px 12px;
+    opacity: 0; transition: opacity .3s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+  #fallback { position: fixed; inset: 0; display: none; place-items: center; color: var(--ink); font: 14px Menlo, monospace; }
+</style>
+</head>
+<body>
+<canvas id="gl" role="img" aria-label="A ray-traced black hole drawn in colored ASCII characters, with the camera flying in, orbiting and pulling back in a seamless loop"></canvas>
+
+<div id="panel">
+  <div class="row head"><b>black hole</b><span id="stats"></span></div>
+  <div id="progress"><i></i></div>
+  <div class="row">
+    <button id="play">pause</button>
+    <label>size <input type="range" id="size" min="2" max="22" step="1"><output id="sizeOut"></output></label>
+    <label>speed
+      <select id="speed">
+        <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+        <option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
+    <label>chars
+      <select id="charset">
+        <option value="dense">dense ascii</option>
+        <option value="classic">classic  .:-=+*#%@</option>
+        <option value="blocks">blocks ░▒▓█</option>
+      </select>
+    </label>
+    <label>color
+      <select id="mode">
+        <option value="0">source</option>
+        <option value="1">fire</option>
+        <option value="2">mono</option>
+        <option value="3">matrix</option>
+        <option value="4">ice</option>
+      </select>
+    </label>
+    <label>quality
+      <select id="quality">
+        <option value="1">low</option><option value="2">high</option><option value="3">ultra</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
+    <label>glow <input type="range" id="glow" min="0" max="1" step="0.05"><output id="glowOut"></output></label>
+    <label>bright <input type="range" id="gain" min="0.5" max="2" step="0.05"><output id="gainOut"></output></label>
+    <button id="fs">fullscreen</button>
+  </div>
+  <div class="keys"><kbd>space</kbd> pause · <kbd>↑↓</kbd> size · <kbd>c</kbd> color · <kbd>a</kbd> chars · <kbd>f</kbd> fullscreen · <kbd>h</kbd> hide</div>
+</div>
+<div id="toast"></div>
+<div id="fallback">WebGL isn't available in this browser, so the wallpaper can't render.</div>
+
+<script>
+(() => {
+'use strict';
+const $ = s => document.querySelector(s);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const params = new URLSearchParams(location.search);
+const CAPTURE = params.has('capture');          // used to render the mp4 frame by frame
+
+const canvas = $('#gl');
+const gl = canvas.getContext('webgl', {
+  antialias: false, alpha: false, premultipliedAlpha: false, preserveDrawingBuffer: CAPTURE,
+});
+if (!gl) { $('#fallback').style.display = 'grid'; $('#panel').style.display = 'none'; return; }
+
+const FONT = 'Menlo, "SF Mono", Monaco, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
+const ALL_ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
+const CHARSETS = { dense: null, classic: ' .:-=+*#%@', blocks: ' ░▒▓█' };
+const MODES = ['source', 'fire', 'mono', 'matrix', 'ice'];
+
+const num = (k, d) => (params.has(k) && isFinite(+params.get(k)) ? +params.get(k) : d);
+// phones & tablets (touch only, no mouse) start on the finest 2px grid
+const MOBILE = !CAPTURE && matchMedia('(hover: none) and (pointer: coarse)').matches;
+// the mp4 capture keeps its original look so the video stays reproducible
+const DEFAULTS = CAPTURE
+  ? { size: 10, glow: 0.45, gain: 1, quality: 2 }
+  : { size: MOBILE ? 2 : 4, glow: 1, gain: 1.2, quality: 3 };
+const state = {
+  size: clamp(num('size', DEFAULTS.size), 2, 22),
+  charset: CHARSETS.hasOwnProperty(params.get('chars')) ? params.get('chars') : 'dense',
+  mode: Math.max(0, MODES.indexOf(params.get('color'))),
+  glow: num('glow', DEFAULTS.glow),
+  gain: num('bright', DEFAULTS.gain),
+  speed: num('speed', 1),
+  quality: clamp(num('quality', DEFAULTS.quality), 1, 3),   // ray samples per character, per axis
+  fps: clamp(num('fps', 30), 10, 120),
+  loop: clamp(num('loop', 60), 10, 600),       // seconds for one full camera loop
+};
+// The camera path is framed for a 16:9 screen. On anything narrower (portrait
+// phones, tablets) the view is widened so the same horizontal framing fits.
+const REF_ASPECT = 16 / 9;
+const MAX_TAN_HALF = 1.8;                      // stop the widening before edges stretch too much
+
+/* ------------------------------------------------------------------ *
+ *  camera choreography — one seamless loop
+ *  keyframes are authored for a 60 s loop and stretched to state.loop.
+ *  dist: distance from the hole (event horizon = 1), incl: degrees above
+ *  the disk plane, az: orbit angle (one full 360° turn per loop).
+ * ------------------------------------------------------------------ */
+const KEYS = [
+  { t: 0,  dist: 28,  incl: 7,   az: 0,   roll: -3,  fov: 38 },  // wide, like the original shot
+  { t: 9,  dist: 23,  incl: 10,  az: 18,  roll: -6,  fov: 40 },
+  { t: 18, dist: 8.5, incl: 4.5, az: 52,  roll: 3,   fov: 58 },  // dive in, skimming over the disk
+  { t: 25, dist: 5.4, incl: 17,  az: 96,  roll: 11,  fov: 66 },  // right at the photon ring
+  { t: 33, dist: 8.5, incl: 62,  az: 160, roll: 0,   fov: 58 },  // rise up and look down on it
+  { t: 41, dist: 17,  incl: -22, az: 236, roll: -12, fov: 46 },  // swing underneath
+  { t: 50, dist: 25,  incl: -6,  az: 302, roll: -7,  fov: 40 },  // pull back out
+];
+function key(i) {
+  const n = KEYS.length, wrap = Math.floor(i / n), k = KEYS[((i % n) + n) % n];
+  return { ...k, t: k.t + 60 * wrap, az: k.az + 360 * wrap };
+}
+function camAt(t) {
+  const u = (((t % state.loop) + state.loop) % state.loop) * (60 / state.loop);
+  let k = 0;
+  for (let i = 0; i < KEYS.length; i++) if (KEYS[i].t <= u) k = i;
+  const P0 = key(k - 1), P1 = key(k), P2 = key(k + 1), P3 = key(k + 2);
+  const dt = P2.t - P1.t, x = (u - P1.t) / dt, x2 = x * x, x3 = x2 * x;
+  const h00 = 2 * x3 - 3 * x2 + 1, h10 = x3 - 2 * x2 + x, h01 = -2 * x3 + 3 * x2, h11 = x3 - x2;
+  // cubic Hermite with time-aware tangents: smooth (C1) through every key and across the wrap
+  const f = name => {
+    const v = o => (name === 'dist' ? Math.log(o.dist) : o[name]);
+    const m1 = (v(P2) - v(P0)) / (P2.t - P0.t), m2 = (v(P3) - v(P1)) / (P3.t - P1.t);
+    return h00 * v(P1) + h10 * dt * m1 + h01 * v(P2) + h11 * dt * m2;
+  };
+  return { dist: Math.exp(f('dist')), incl: f('incl'), az: f('az'), roll: f('roll'), fov: f('fov') };
+}
+
+/* ------------------------------------------------------------------ *
+ *  shaders
+ * ------------------------------------------------------------------ */
+const VS = `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
+const PRECISION = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+
+// Pass 1: ray-trace the black hole. Units: Schwarzschild radius = 1.
+// Light bends via the photon-orbit equation a = -1.5 h^2 r / |r|^5.
+const SCENE_FS = PRECISION + `
+uniform vec2 uRes;
+uniform vec3 uCamPos, uRight, uUp, uFwd;
+uniform float uTanHalf, uAspect, uTime, uLoop;
+
+const float R_IN = 3.0;      // innermost stable orbit
+const float R_OUT = 12.0;
+
+float hash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise(vec3 x) {
+  vec3 i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x),
+                 mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
+                 mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { s += a * noise(p); p = p * 2.03 + 1.7; a *= 0.5; }
+  return s;
+}
+
+// turbulent gas, mapped onto a cylinder so it wraps cleanly around the disk
+float gas(float r, float ang) {
+  float lr = log(r);
+  float clouds = fbm(vec3(cos(ang) * 4.0, sin(ang) * 4.0, lr * 10.0));
+  float strands = fbm(vec3(cos(ang) * 7.0, sin(ang) * 7.0, lr * 34.0) + 3.7);   // thin bright arcs
+  return clamp(clouds * 0.6 + strands * 0.55 - 0.05, 0.0, 1.0);
+}
+
+vec3 disk(vec3 p, vec3 dir, out float alpha) {
+  float r = length(p.xz);
+  float phi = atan(p.z, p.x);
+  // Keplerian shear: inner gas laps the outer gas.
+  // Two copies, one a full loop behind, are cross-faded (contrast preserved)
+  // so the pattern at t = loop is identical to t = 0.
+  float omega = 0.9 * pow(R_IN / r, 1.5);
+  float b = smoothstep(0.0, 1.0, uTime / uLoop);
+  float n1 = gas(r, phi - omega * uTime);
+  float n2 = gas(r, phi - omega * (uTime - uLoop));
+  float n = 0.5 + ((n1 - 0.5) * (1.0 - b) + (n2 - 0.5) * b) / sqrt((1.0 - b) * (1.0 - b) + b * b);
+
+  float x = R_IN / r;
+  float prof = pow(x, 2.2) * (1.0 - sqrt(x * 0.985));
+  prof *= smoothstep(R_OUT, R_OUT * 0.55, r) * smoothstep(R_IN * 0.98, R_IN * 1.08, r);
+
+  float temp = pow(x, 0.75);
+  vec3 col = mix(vec3(0.75, 0.16, 0.03), vec3(1.0, 0.50, 0.12), smoothstep(0.25, 0.6, temp));
+  col = mix(col, vec3(1.0, 0.88, 0.65), smoothstep(0.65, 1.0, temp));
+
+  // relativistic beaming: the side rotating toward the camera is brighter
+  vec3 vdir = normalize(vec3(-p.z, 0.0, p.x));
+  float v = sqrt(0.5 / (r - 1.0));
+  float D = sqrt(1.0 - v * v) / (1.0 - v * dot(vdir, -dir));
+  float beam = mix(1.0, D * D * D, 0.55);
+  float grav = sqrt(max(0.0, 1.0 - 1.0 / r));
+
+  float I = prof * 14.0 * beam * grav * (0.18 + 1.9 * smoothstep(0.25, 0.85, n));
+  alpha = clamp(I * 0.9, 0.0, 0.97);
+  return col * I;
+}
+
+vec3 sky(vec3 d) {
+  vec3 col = vec3(0.0);
+  for (int l = 0; l < 2; l++) {
+    float sc = l == 0 ? 55.0 : 120.0;
+    vec3 p = d * sc, id = floor(p), f = fract(p);
+    float h = hash(id);
+    if (h > 0.9) {
+      vec3 o = vec3(hash(id + 3.1), hash(id + 7.7), hash(id + 1.3)) * 0.5 + 0.25;
+      float s = smoothstep(0.32, 0.0, length(f - o));
+      vec3 tint = mix(vec3(1.0, 0.82, 0.62), vec3(0.72, 0.85, 1.0), hash(id + 5.0));
+      col += tint * s * pow(hash(id + 9.0), 2.0) * (l == 0 ? 3.0 : 1.6);
+    }
+  }
+  // a faint dusty band so the camera's turns are easy to read
+  float band = exp(-pow(d.y * 2.6 + 0.35 * d.x, 2.0));
+  col += vec3(0.30, 0.16, 0.38) * pow(fbm(d * 3.5 + 2.0), 3.0) * band * 0.45;
+  return col;
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes * 2.0 - 1.0;
+  vec3 rd = normalize(uFwd + uv.x * uTanHalf * uAspect * uRight + uv.y * uTanHalf * uUp);
+  vec3 pos = uCamPos, vel = rd;
+  vec3 hv = cross(pos, vel);
+  float h2 = dot(hv, hv);
+  float far = max(length(uCamPos) * 1.25, 30.0);
+
+  vec3 col = vec3(0.0);
+  float trans = 1.0;
+  bool escaped = false;
+  for (int i = 0; i < 360; i++) {
+    float r2 = dot(pos, pos), r = sqrt(r2);
+    if (r < 1.0) break;                                       // fell through the horizon
+    if (r > far && dot(pos, vel) > 0.0) { escaped = true; break; }
+    float dt = clamp(0.06 * r, 0.015, 0.8);
+    vec3 prev = pos;
+    vel += -1.5 * h2 * pos / (r2 * r2 * r) * dt;
+    pos += vel * dt;
+    if (prev.y * pos.y < 0.0) {                               // crossed the disk plane
+      vec3 hp = mix(prev, pos, prev.y / (prev.y - pos.y));
+      float rh = length(hp.xz);
+      if (rh > R_IN * 0.98 && rh < R_OUT) {
+        float a;
+        col += trans * disk(hp, normalize(vel), a);
+        trans *= 1.0 - a;
+        if (trans < 0.02) break;
+      }
+    }
+  }
+  if (escaped) col += trans * sky(normalize(vel));
+
+  col = 1.0 - exp(-col * 1.8);                                // tone map
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+// Pass 2: turn the traced image into coloured ASCII.
+const ASCII_FS = PRECISION + `
+uniform sampler2D uScene, uAtlas;
+uniform vec2 uRes, uCell, uSceneRes;
+uniform float uN, uBlack, uGain, uGlow;
+uniform int uMode, uSS;
+
+vec3 fire(float l) {
+  vec3 c = mix(vec3(.55, .06, .02), vec3(1., .45, .05), smoothstep(0., .45, l));
+  c = mix(c, vec3(1., .86, .35), smoothstep(.4, .75, l));
+  return mix(c, vec3(1., 1., .95), smoothstep(.78, 1., l));
+}
+vec3 ice(float l) {
+  vec3 c = mix(vec3(.10, .22, .75), vec3(.35, .80, 1.), smoothstep(0., .55, l));
+  return mix(c, vec3(.95, 1., 1.), smoothstep(.6, 1., l));
+}
+
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  vec2 cell = floor(px / uCell);
+  vec2 local = (px - cell * uCell) / uCell;
+
+  vec3 c = vec3(0.0);
+  float cnt = 0.0, ss = float(uSS);
+  for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+    if (i < uSS && j < uSS) {
+      vec2 tc = vec2(cell.x * ss + float(i) + .5, uSceneRes.y - (cell.y * ss + float(j) + .5));
+      c += texture2D(uScene, tc / uSceneRes).rgb;
+      cnt += 1.0;
+    }
+  }
+  c /= cnt;
+
+  float lum = dot(c, vec3(.2126, .7152, .0722)) * uGain;
+  float l = pow(clamp((lum - uBlack) / (1. - uBlack), 0., 1.), .7);
+  float gi = floor(l * (uN - 1.) + .5);
+  float ink = texture2D(uAtlas, vec2((gi + local.x) / uN, local.y)).a;
+
+  vec3 fg;
+  if (uMode == 0) {
+    float mx = max(max(c.r, c.g), c.b);
+    fg = c / max(mx, 1e-4) * (.55 + .45 * sqrt(l));
+    fg = mix(fg, vec3(1., .97, .9), pow(l, 4.) * .55);
+  } else if (uMode == 1) fg = fire(l);
+  else if (uMode == 2)   fg = vec3(.35 + .65 * l);
+  else if (uMode == 3)   fg = mix(vec3(.1, .85, .35) * (.45 + .55 * l), vec3(.8, 1., .85), pow(l, 4.) * .5);
+  else                   fg = ice(l);
+
+  vec3 bg = (uMode == 0 ? c * c * uGain * uGain : fg * l * l) * uGlow;
+  gl_FragColor = vec4(mix(bg, fg, ink), 1.);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(fs, uniforms) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (const n of uniforms) u[n] = gl.getUniformLocation(p, n);
+  return { p, u, a: gl.getAttribLocation(p, 'p') };
+}
+const scene = program(SCENE_FS, ['uRes', 'uCamPos', 'uRight', 'uUp', 'uFwd', 'uTanHalf', 'uAspect', 'uTime', 'uLoop']);
+const ascii = program(ASCII_FS, ['uScene', 'uAtlas', 'uRes', 'uCell', 'uSceneRes', 'uN', 'uBlack', 'uGain', 'uGlow', 'uMode', 'uSS']);
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+
+function makeTex() {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const sceneTex = makeTex(), atlasTex = makeTex();
+const fbo = gl.createFramebuffer();
+
+/* ------------------------------------------------------------------ *
+ *  glyph atlas + layout
+ * ------------------------------------------------------------------ */
+let cellW = 6, cellH = 12, ramp = ' ', cols = 1, rows = 1, sceneW = 1, sceneH = 1, ss = 1;
+const MAX_TEX = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+
+// character cell size (device pixels) for a given font size
+const metricCtx = document.createElement('canvas').getContext('2d');
+function cellFor(size) {
+  const dpr = CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, 3);
+  const fontPx = Math.max(3, Math.round(size * dpr));
+  metricCtx.font = `${fontPx}px ${FONT}`;
+  return { fontPx, w: Math.max(2, Math.round(metricCtx.measureText('M').width)), h: Math.max(3, Math.round(fontPx * 1.2)) };
+}
+// how many characters fill the screen at a given size
+function charsFor(size) {
+  const c = cellFor(size);
+  return Math.ceil(canvas.width / c.w) * Math.ceil(canvas.height / c.h);
+}
+
+function buildAtlas() {
+  const cell = cellFor(state.size), fontPx = cell.fontPx, font = `${fontPx}px ${FONT}`;
+  cellW = cell.w;
+  cellH = cell.h;
+
+  const draw = chars => {
+    const c = document.createElement('canvas');
+    c.width = cellW * chars.length; c.height = cellH;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.font = font; x.textBaseline = 'middle'; x.fillStyle = '#fff';
+    [...chars].forEach((ch, i) => {
+      x.save();
+      x.beginPath(); x.rect(i * cellW, 0, cellW, cellH); x.clip();
+      x.fillText(ch, i * cellW, cellH / 2 + fontPx * 0.04);
+      x.restore();
+    });
+    return c;
+  };
+
+  let chars = CHARSETS[state.charset];
+  if (!chars) {
+    // rank every printable ASCII glyph by the ink it really puts on screen
+    const c = draw(ALL_ASCII);
+    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const ink = [...ALL_ASCII].map((ch, i) => {
+      let s = 0;
+      for (let y = 0; y < cellH; y++) for (let x = 0; x < cellW; x++) s += px[(y * c.width + i * cellW + x) * 4 + 3];
+      return { ch, s };
+    }).sort((a, b) => a.s - b.s);
+    const max = ink[ink.length - 1].s, picked = [];
+    for (let k = 0; k < 64; k++) {
+      const target = (k / 63) * max;
+      let best = 0;
+      for (let i = 1; i < ink.length; i++) if (Math.abs(ink[i].s - target) < Math.abs(ink[best].s - target)) best = i;
+      if (picked[picked.length - 1] !== best) picked.push(best);
+    }
+    chars = picked.map(i => ink[i].ch).join('');
+  }
+  ramp = chars;
+  gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, draw(chars));
+}
+
+function layout() {
+  const dpr = CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, 3);
+  const box = canvas.getBoundingClientRect();     // the real visible area, also on mobile browsers
+  canvas.width = Math.max(1, Math.round((box.width || innerWidth) * dpr));
+  canvas.height = Math.max(1, Math.round((box.height || innerHeight) * dpr));
+  buildAtlas();
+  cols = Math.ceil(canvas.width / cellW);           // fill the whole screen, no letterboxing
+  rows = Math.ceil(canvas.height / cellH);
+  // samples per character; tiny sizes on big screens can exceed the GPU's texture limit
+  ss = state.quality;
+  while (ss > 1 && Math.max(cols, rows) * ss > MAX_TEX) ss--;
+  sceneW = Math.min(cols * ss, MAX_TEX);
+  sceneH = Math.min(rows * ss, MAX_TEX);
+  gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sceneW, sceneH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  updateStats();
+}
+
+/* ------------------------------------------------------------------ *
+ *  drawing
+ * ------------------------------------------------------------------ */
+const norm = v => { const l = Math.hypot(...v); return v.map(x => x / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const DEG = Math.PI / 180;
+
+function bindQuad(prog) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(prog.a);
+  gl.vertexAttribPointer(prog.a, 2, gl.FLOAT, false, 0, 0);
+}
+
+function draw(t) {
+  t = ((t % state.loop) + state.loop) % state.loop;
+  const c = camAt(t);
+  const ci = Math.cos(c.incl * DEG);
+  const pos = [c.dist * ci * Math.cos(c.az * DEG), c.dist * Math.sin(c.incl * DEG), c.dist * ci * Math.sin(c.az * DEG)];
+  const fwd = norm(pos.map(x => -x));
+  let right = norm(cross(fwd, [0, 1, 0]));
+  let up = cross(right, fwd);
+  const cr = Math.cos(c.roll * DEG), sr = Math.sin(c.roll * DEG);
+  [right, up] = [right.map((x, i) => cr * x + sr * up[i]), up.map((x, i) => -sr * right[i] + cr * x)];
+
+  // pass 1 — ray-trace into a small offscreen image (quality² rays per character)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, sceneW, sceneH);
+  gl.useProgram(scene.p);
+  bindQuad(scene);
+  gl.uniform2f(scene.u.uRes, sceneW, sceneH);
+  gl.uniform3fv(scene.u.uCamPos, pos);
+  gl.uniform3fv(scene.u.uRight, right);
+  gl.uniform3fv(scene.u.uUp, up);
+  gl.uniform3fv(scene.u.uFwd, fwd);
+  const aspect = (cols * cellW) / (rows * cellH);
+  const fit = Math.max(1, REF_ASPECT / aspect);
+  gl.uniform1f(scene.u.uTanHalf, Math.min(MAX_TAN_HALF, Math.tan(c.fov * DEG / 2) * fit));
+  gl.uniform1f(scene.u.uAspect, aspect);
+  gl.uniform1f(scene.u.uTime, t);
+  gl.uniform1f(scene.u.uLoop, state.loop);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // pass 2 — characters on screen
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.useProgram(ascii.p);
+  bindQuad(ascii);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+  gl.uniform1i(ascii.u.uScene, 0);
+  gl.uniform1i(ascii.u.uAtlas, 1);
+  gl.uniform2f(ascii.u.uRes, canvas.width, canvas.height);
+  gl.uniform2f(ascii.u.uCell, cellW, cellH);
+  gl.uniform2f(ascii.u.uSceneRes, sceneW, sceneH);
+  gl.uniform1f(ascii.u.uN, ramp.length);
+  gl.uniform1f(ascii.u.uBlack, 0.03);
+  gl.uniform1f(ascii.u.uGain, state.gain);
+  gl.uniform1f(ascii.u.uGlow, state.glow);
+  gl.uniform1i(ascii.u.uMode, state.mode);
+  gl.uniform1i(ascii.u.uSS, ss);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);   // unbind before next fbo pass
+}
+
+/* ------------------------------------------------------------------ *
+ *  ui
+ * ------------------------------------------------------------------ */
+const ui = {
+  play: $('#play'), size: $('#size'), sizeOut: $('#sizeOut'), speed: $('#speed'),
+  charset: $('#charset'), mode: $('#mode'), quality: $('#quality'),
+  glow: $('#glow'), glowOut: $('#glowOut'), gain: $('#gain'), gainOut: $('#gainOut'),
+  fs: $('#fs'), stats: $('#stats'), panel: $('#panel'), toast: $('#toast'), bar: $('#progress i'),
+};
+let fps = 0;
+function updateStats() {
+  ui.stats.textContent = `${cols}×${rows} · ${(cols * rows).toLocaleString()} chars${fps ? ` · ${fps} fps` : ''}`;
+}
+function syncUI() {
+  ui.size.value = state.size; ui.sizeOut.textContent = state.size + 'px';
+  ui.glow.value = state.glow; ui.glowOut.textContent = state.glow.toFixed(2);
+  ui.gain.value = state.gain; ui.gainOut.textContent = state.gain.toFixed(2);
+  ui.charset.value = state.charset; ui.mode.value = String(state.mode);
+  ui.quality.value = String(state.quality); ui.speed.value = String(state.speed);
+}
+let toastTimer;
+function toast(msg) {
+  ui.toast.textContent = msg; ui.toast.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => ui.toast.classList.remove('show'), 1600);
+}
+
+/* ------------------------------------------------------------------ *
+ *  boot
+ * ------------------------------------------------------------------ */
+syncUI();
+layout();
+
+if (CAPTURE) {
+  ui.panel.style.display = 'none';
+  window.__frame = t => { draw(t); return canvas.toDataURL('image/png'); };
+  window.__info = () => ({ cols, rows, w: canvas.width, h: canvas.height, loop: state.loop });
+  return;
+}
+
+let paused = false, simT = num('t', 0), lastNow = performance.now(), nextDraw = 0, frames = 0, fpsT = lastNow;
+let userQuality = params.has('quality'), userSize = params.has('size');
+
+/* Auto-tuning for slower devices (phones).
+ * The settings it may pick on its own, best-looking first: every quality
+ * (unless quality was chosen by hand) at 2px, then — only when 2px was the
+ * automatic phone default — the same at 4px. Anything set by hand is kept.
+ * Lagging: jump to the best option the measured frame rate says will fit.
+ * Smooth for a while after that: try one quality step back up; if that lags,
+ * return to the last good setting and never retry the one that lagged. */
+const QUALITY_NAMES = ['', 'low', 'high', 'ultra'];
+const tooSlow = new Set();
+const keyOf = o => o.size + ':' + o.quality;
+let slowSeconds = 0, smoothSeconds = 0, tuned = false, probeFrom = null;
+
+function ladder() {
+  const sizes = userSize ? [state.size] : (DEFAULTS.size < 4 ? [DEFAULTS.size, 4] : [state.size]);
+  const quals = userQuality ? [state.quality] : [3, 2, 1];
+  const out = [];
+  for (const size of sizes) for (const quality of quals) out.push({ size, quality });
+  return out;
+}
+function applySetting(o, msg) {
+  state.size = o.size;
+  state.quality = o.quality;
+  slowSeconds = smoothSeconds = 0;
+  syncUI(); layout(); toast(msg);
+}
+function stepDown(measured) {
+  const cur = keyOf(state);
+  tooSlow.add(cur);
+  if (probeFrom) {                                   // the step up was too much: go back
+    const back = probeFrom;
+    probeFrom = null;
+    return applySetting(back, `back to ${QUALITY_NAMES[back.quality]} quality`);
+  }
+  const L = ladder(), i = L.findIndex(o => keyOf(o) === cur);
+  const lower = L.slice(i + 1).filter(o => !tooSlow.has(keyOf(o)));
+  if (i < 0 || !lower.length) return;
+  const cost = o => charsFor(o.size) * o.quality * o.quality;
+  const budget = cost(state) * (measured / Math.min(state.fps, 60)) * 0.85;
+  const pick = lower.find(o => cost(o) <= budget) || lower[lower.length - 1];
+  const resized = pick.size !== state.size;
+  tuned = true;
+  applySetting(pick, resized
+    ? `switched to ${pick.size}px · ${QUALITY_NAMES[pick.quality]} quality to keep it smooth`
+    : `quality lowered to ${QUALITY_NAMES[pick.quality]} to keep it smooth`);
+}
+function stepUp() {
+  if (userQuality || state.quality >= 3) return;
+  const up = { size: state.size, quality: state.quality + 1 };
+  if (tooSlow.has(keyOf(up))) return;
+  probeFrom = { size: state.size, quality: state.quality };
+  applySetting(up, `quality raised to ${QUALITY_NAMES[up.quality]}`);
+}
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.1, (now - lastNow) / 1000);
+  lastNow = now;
+  if (!paused) simT = (simT + dt * state.speed) % state.loop;
+  if (now < nextDraw - 2) return;                             // frame cap keeps the GPU cool
+  nextDraw = Math.max(nextDraw + 1000 / state.fps, now);      // steady cadence, even on 120 Hz screens
+  draw(simT);
+  ui.bar.style.width = (simT / state.loop * 100).toFixed(2) + '%';
+  frames++;
+  if (now - fpsT > 1000) {
+    const span = now - fpsT;
+    fps = Math.round(frames * 1000 / span);
+    frames = 0; fpsT = now;
+    updateStats();
+    // slower devices (phones): adapt rather than stutter
+    const target = Math.min(state.fps, 60);
+    if (span > 3000) {                                     // tab was in the background
+      slowSeconds = smoothSeconds = 0;
+    } else if (fps < target * 0.6) {
+      smoothSeconds = 0;
+      if (++slowSeconds >= 2) stepDown(fps);
+    } else {
+      slowSeconds = 0;
+      if (tuned && fps >= target * 0.9 && ++smoothSeconds >= 4) {
+        smoothSeconds = 0;
+        probeFrom = null;                                  // the current setting has proven itself
+        stepUp();
+      }
+    }
+  }
+}
+requestAnimationFrame(tick);
+
+function togglePause() { paused = !paused; ui.play.textContent = paused ? 'play' : 'pause'; }
+function setSize(v) { state.size = clamp(v, 2, 22); syncUI(); layout(); }
+function setCharset(v) { state.charset = v; syncUI(); layout(); }
+function setMode(v) { state.mode = (v + MODES.length) % MODES.length; syncUI(); toast(`color: ${MODES[state.mode]}`); }
+function fullscreen() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); }
+
+ui.play.onclick = togglePause;
+ui.size.oninput = () => { userSize = true; setSize(+ui.size.value); };
+ui.speed.onchange = () => { state.speed = +ui.speed.value; };
+ui.charset.onchange = () => setCharset(ui.charset.value);
+ui.mode.onchange = () => setMode(+ui.mode.value);
+ui.quality.onchange = () => { state.quality = +ui.quality.value; userQuality = true; layout(); };
+ui.glow.oninput = () => { state.glow = +ui.glow.value; syncUI(); };
+ui.gain.oninput = () => { state.gain = +ui.gain.value; syncUI(); };
+ui.fs.onclick = fullscreen;
+
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = e.target && e.target.tagName;
+  if (tag === 'SELECT' || tag === 'INPUT') return;
+  const k = e.key;
+  if (k === ' ') { e.preventDefault(); togglePause(); }
+  else if (k === 'ArrowUp')   { e.preventDefault(); userSize = true; setSize(state.size - 1); }
+  else if (k === 'ArrowDown') { e.preventDefault(); userSize = true; setSize(state.size + 1); }
+  else if (k === 'c') setMode(state.mode + 1);
+  else if (k === 'a') { const ks = Object.keys(CHARSETS); setCharset(ks[(ks.indexOf(state.charset) + 1) % ks.length]); toast(`chars: ${state.charset}`); }
+  else if (k === 'f') fullscreen();
+  else if (k === 'h') ui.panel.classList.toggle('hidden');
+});
+
+// wallpaper-friendly: controls only appear while the mouse moves (or never, with ?ui=0)
+if (params.get('ui') === '0') ui.panel.style.display = 'none';
+let idleTimer;
+function wake() {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500);
+}
+document.body.classList.add('idle');
+window.addEventListener('pointermove', wake);
+window.addEventListener('pointerdown', wake);
+
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(layout, 100); });
+})();
+</script>
+</body>
+</html>
